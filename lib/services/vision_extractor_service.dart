@@ -17,6 +17,16 @@ class VisionExtractorService {
   bool get isInitialized => _isInitialized;
   List<double> _cachedPoseFeatures = List.filled(132, 0.0);
   bool _isPoseProcessing = false;
+  bool _hasValidPose = false;
+  bool get hasValidPose => _hasValidPose;
+  int _poseGeneration = 0;
+
+  void resetPoseCache() {
+    _poseGeneration++;
+    _cachedPoseFeatures = List.filled(132, 0.0);
+    _hasValidPose = false;
+    _isPoseProcessing = false;
+  }
 
   Future<void> initialize() async {
     if (_isInitialized) return;
@@ -109,11 +119,15 @@ class VisionExtractorService {
     // Para o alfabeto estático (MLP), deixar pose zerado garante 100% de estabilidade
     // sem ruídos ou artefatos de estimação do corpo afetando a classificação dos dedos.
     if (isMovement) {
-      finalFeatures.setRange(0, 132, _cachedPoseFeatures);
-
       if (!_isPoseProcessing && _poseDetector != null) {
         _triggerAsyncPoseDetection(image, cameraRotation, lensDirection: lensDirection);
       }
+
+      if (!_hasValidPose) {
+        return List.filled(258, 0.0);
+      }
+
+      finalFeatures.setRange(0, 132, _cachedPoseFeatures);
     }
 
     _normalizeHand(rawLeftHand, finalFeatures, 132);
@@ -127,6 +141,7 @@ class VisionExtractorService {
     int cameraRotation, {
     CameraLensDirection lensDirection = CameraLensDirection.front,
   }) async {
+    final int generation = _poseGeneration;
     _isPoseProcessing = true;
     try {
       final Uint8List nv21Bytes;
@@ -170,6 +185,7 @@ class VisionExtractorService {
       );
 
       final poses = await _poseDetector!.processImage(inputImage);
+      if (!_isInitialized || generation != _poseGeneration) return;
       if (poses.isNotEmpty) {
         final pose = poses.first;
 
@@ -206,20 +222,25 @@ class VisionExtractorService {
         final double dx = lsX - rsX, dy = lsY - rsY, dz = lsZ - rsZ;
         final double scale = math.sqrt(dx * dx + dy * dy + dz * dz) + 1e-6;
 
-        final List<double> newPose = List.filled(132, 0.0);
-        for (int i = 0; i < 33; i++) {
-          final int baseIdx = i * 4;
-          newPose[baseIdx]     = (rawPose[baseIdx]     - centerX) / scale;
-          newPose[baseIdx + 1] = (rawPose[baseIdx + 1] - centerY) / scale;
-          newPose[baseIdx + 2] = (rawPose[baseIdx + 2] - centerZ) / scale;
-          newPose[baseIdx + 3] = rawPose[baseIdx + 3];
+        if (scale > 1e-5) {
+          final List<double> newPose = List.filled(132, 0.0);
+          for (int i = 0; i < 33; i++) {
+            final int baseIdx = i * 4;
+            newPose[baseIdx]     = (rawPose[baseIdx]     - centerX) / scale;
+            newPose[baseIdx + 1] = (rawPose[baseIdx + 1] - centerY) / scale;
+            newPose[baseIdx + 2] = (rawPose[baseIdx + 2] - centerZ) / scale;
+            newPose[baseIdx + 3] = rawPose[baseIdx + 3];
+          }
+          _cachedPoseFeatures = newPose;
+          _hasValidPose = true;
         }
-        _cachedPoseFeatures = newPose;
       }
     } catch (e) {
       debugPrint("Aviso: Falha ao processar pose assíncrona: $e");
     } finally {
-      _isPoseProcessing = false;
+      if (generation == _poseGeneration) {
+        _isPoseProcessing = false;
+      }
     }
   }
 
@@ -314,6 +335,7 @@ class VisionExtractorService {
     _poseDetector = null;
     _handLandmarker?.dispose();
     _handLandmarker = null;
+    resetPoseCache();
     _isInitialized = false;
   }
 }

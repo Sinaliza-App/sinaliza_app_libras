@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:sinaliza_app_libras/helpers/media_url_helper.dart';
 import 'package:sinaliza_app_libras/services/api_service.dart';
 import 'package:sinaliza_app_libras/views/lesson_detail_screen.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -253,7 +254,11 @@ class _DictionaryScreenState extends State<DictionaryScreen> with AutomaticKeepA
                                       child: ClipRRect(
                                         borderRadius: BorderRadius.circular(15),
                                         child: _ImageLoader(
-                                          url: sign['thumbnail_url'] ?? sign['example_image_url'],
+                                          url: firstNonEmptyMediaUrl([
+                                            sign['thumbnail_url'],
+                                            sign['example_image_url'],
+                                            sign['gif_url'],
+                                          ]),
                                           isThumbnail: true,
                                         ),
                                       ),
@@ -331,7 +336,11 @@ class _DictionaryZoomScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final String title = (sign['title'] as String?) ?? 'Sem Título';
     final String description = (sign['description'] as String?) ?? 'Sem descrição disponível.';
-    final String? imageUrl = sign['example_image_url'] as String?;
+    final String? resolvedMediaUrl = firstNonEmptyMediaUrl([
+      sign['gif_url'],
+      sign['example_image_url'],
+      sign['thumbnail_url'],
+    ]);
 
     return Scaffold(
       backgroundColor: AppColors.darkBG,
@@ -430,13 +439,13 @@ class _DictionaryZoomScreen extends StatelessWidget {
                                 color: Colors.black26,
                                 borderRadius: BorderRadius.circular(24), 
                               ),
-                              child: sign['gif_url'] != null || (imageUrl != null && imageUrl.isNotEmpty)
+                              child: resolvedMediaUrl != null
                                   ? ClipRRect(
                                       borderRadius: BorderRadius.circular(24),
                                       child: Hero(
                                         tag: 'sign_image_${sign['id'] ?? index}',
                                         child: _ImageLoader(
-                                          url: sign['gif_url'] ?? imageUrl,
+                                          url: resolvedMediaUrl,
                                           fit: BoxFit.contain,
                                         ),
                                       ),
@@ -546,11 +555,10 @@ class _ImageLoader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (url == null || url.toString().isEmpty) {
+    final String urlStr = (url ?? '').toString().trim();
+    if (urlStr.isEmpty || urlStr.toLowerCase() == 'null') {
       return const Icon(Icons.image_not_supported, color: Colors.grey);
     }
-    
-    final String urlStr = url.toString();
     
     if (urlStr.startsWith('http')) {
       return Image.network(

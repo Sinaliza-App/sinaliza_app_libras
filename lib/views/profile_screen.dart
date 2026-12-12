@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:sinaliza_app_libras/widgets/privacy_policy_dialog.dart';
 import 'package:sinaliza_app_libras/widgets/social_login_row.dart';
 import 'package:sinaliza_app_libras/widgets/custom_snackbar.dart';
 
@@ -336,18 +337,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   });
                                 },
                               ),
-                              GestureDetector(
-                                onTap: () {
-                                  setState(() {
-                                    _isTeacher = !_isTeacher;
-                                  });
-                                },
-                                child: Text(
-                                  'Sou Professor / Educador',
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.8),
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w500,
+                              Expanded(
+                                child: GestureDetector(
+                                  onTap: () {
+                                    setState(() {
+                                      _isTeacher = !_isTeacher;
+                                    });
+                                  },
+                                  child: Text(
+                                    'Sou Professor / Educador',
+                                    style: TextStyle(
+                                      color: Colors.white.withValues(alpha: 0.8),
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w500,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -393,6 +396,77 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
                           const SizedBox(height: 14),
 
+                          Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              onTap: () => PrivacyPolicyDialog.show(context),
+                              borderRadius: BorderRadius.circular(12),
+                              child: Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: inputDark,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: neonGreen.withValues(alpha: 0.25),
+                                  ),
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Icon(
+                                      Icons.privacy_tip_outlined,
+                                      color: neonGreen,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text.rich(
+                                        TextSpan(
+                                          text:
+                                              'Ao criar sua conta, você concorda com a nossa ',
+                                          style: TextStyle(
+                                            color: Colors.white.withValues(alpha: 0.75),
+                                            fontSize: 12,
+                                            height: 1.4,
+                                          ),
+                                          children: const [
+                                            TextSpan(
+                                              text:
+                                                  'Política de Privacidade e LGPD',
+                                              style: TextStyle(
+                                                color: neonGreen,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                            TextSpan(
+                                              text:
+                                                  '. A câmera é processada localmente no dispositivo. ',
+                                            ),
+                                            TextSpan(
+                                              text: 'Ler mais',
+                                              style: TextStyle(
+                                                color: neonGreen,
+                                                fontWeight: FontWeight.bold,
+                                                decoration:
+                                                    TextDecoration.underline,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+
+                          const SizedBox(height: 14),
+
                           _isSaving
                               ? const CircularProgressIndicator(
                                   valueColor: AlwaysStoppedAnimation(neonGreen),
@@ -427,11 +501,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           Row(
                             children: [
                               Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1), thickness: 1)),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 16),
-                                child: Text(
-                                  'Ou continue com',
-                                  style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 13),
+                              Flexible(
+                                flex: 3,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                                  child: Text(
+                                    'Ou continue com',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 13),
+                                  ),
                                 ),
                               ),
                               Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1), thickness: 1)),
