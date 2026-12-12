@@ -11,6 +11,7 @@ import 'package:sinaliza_app_libras/services/api_service.dart';
 import 'package:sinaliza_app_libras/constants.dart';
 
 import 'package:sinaliza_app_libras/widgets/custom_snackbar.dart';
+import 'package:sinaliza_app_libras/widgets/privacy_policy_dialog.dart';
 import 'dart:convert';
 import 'dart:async';
 
@@ -376,9 +377,16 @@ class _LoginScreenState extends State<LoginScreen> {
                           Row(
                             children: [
                               Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1))),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 16),
-                                child: Text('Ou continue com', style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 12)),
+                              Flexible(
+                                flex: 3,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                                  child: Text(
+                                    'Ou continue com',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 12),
+                                  ),
+                                ),
                               ),
                               Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1))),
                             ],
@@ -409,6 +417,34 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ],
                               ),
                               textAlign: TextAlign.center,
+                            ),
+                          ),
+
+                          const SizedBox(height: 12),
+
+                          TextButton(
+                            onPressed: () => PrivacyPolicyDialog.show(context),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.privacy_tip_outlined,
+                                  size: 16,
+                                  color: Colors.white54,
+                                ),
+                                SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    'Política de Privacidade e LGPD',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.white54,
+                                      fontSize: 12,
+                                      decoration: TextDecoration.underline,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],

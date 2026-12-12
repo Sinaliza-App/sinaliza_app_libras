@@ -79,6 +79,7 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
   @override
   void initState() {
     super.initState();
+    _visionExtractor.resetPoseCache();
     _extractTargetGesture();
     _initializeLocalAI();
     _confettiController = ConfettiController(
@@ -143,34 +144,59 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
   @override
   void dispose() {
     _challengeTimer?.cancel();
-    _cameraController?.stopImageStream();
-    _cameraController?.dispose();
+    final CameraController? controller = _cameraController;
+    _cameraController = null;
+    if (controller != null) {
+      if (controller.value.isInitialized && controller.value.isStreamingImages) {
+        controller
+            .stopImageStream()
+            .catchError((Object e) {
+              debugPrint('Aviso ao parar stream da câmera: $e');
+            })
+            .whenComplete(() => controller.dispose());
+      } else {
+        controller.dispose();
+      }
+    }
+    _visionExtractor.resetPoseCache();
+    _audioPlayer.dispose();
     _confettiController.dispose();
     super.dispose();
   }
 
   Future<void> _initializeCamera() async {
+    CameraController? controller;
     try {
       final cameras = await availableCameras();
+      if (!mounted) return;
       final selectedCamera = cameras.firstWhere(
         (camera) => camera.lensDirection == CameraLensDirection.front,
         orElse: () => cameras.first,
       );
 
-      _cameraController = CameraController(
+      controller = CameraController(
         selectedCamera,
         ResolutionPreset.low,
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.yuv420,
       );
 
-      await _cameraController!.initialize();
+      await controller.initialize();
 
-      if (!mounted) return;
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+
+      _cameraController = controller;
       setState(() => _isCameraReady = true);
       _startVisionStream(); // Inicia o envio via WebSocket
+      if (!mounted) return;
       _startChallengeTimer();
     } catch (e) {
+      if (controller != null && _cameraController != controller) {
+        await controller.dispose().catchError((Object _) {});
+      }
       debugPrint("Erro ao iniciar câmera: $e");
     }
   }
@@ -192,11 +218,13 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
   }
 
   Future<void> _handleChallengeFailure() async {
+    if (!mounted) return;
     setState(() {
       _isTransitioning = true;
     });
 
     if (await Vibration.hasVibrator()) {
+      if (!mounted) return;
       Vibration.vibrate(pattern: [0, 500, 200, 500]);
     }
 
@@ -220,6 +248,7 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
     CustomSnackBar.showError(context, "Tempo Esgotado!");
     await Future<void>.delayed(const Duration(seconds: 2));
 
+    if (!mounted) return;
     _nextChallenge();
   }
 
@@ -229,6 +258,7 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
       if (_currentIndex < widget.lessons.length - 1) {
         _currentIndex++;
         _frameBuffer.clear(); // Limpa buffer da lição anterior
+        _visionExtractor.resetPoseCache();
         _extractTargetGesture();
         _isTransitioning = false;
       } else {
@@ -306,8 +336,12 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
 
   // --- NOVA LÓGICA 100% OFFLINE (SEM TRAVAMENTO DE PREVIEW) ---
   void _startVisionStream() {
-    _cameraController!.startImageStream((CameraImage image) {
-      if (!_isConnected ||
+    if (!mounted) return;
+    final CameraController? controller = _cameraController;
+    if (controller == null || !controller.value.isInitialized) return;
+    controller.startImageStream((CameraImage image) {
+      if (!mounted ||
+          !_isConnected ||
           _isProcessingFrame ||
           _isCorrect ||
           _isTransitioning ||
@@ -331,15 +365,18 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
 
   Future<void> _processFrameAsync(CameraImage image) async {
     try {
+      final CameraController? controller = _cameraController;
+      if (controller == null || !controller.value.isInitialized) return;
       // 1. Extrai o frame
-      final int sensorOrientation = _cameraController!.description.sensorOrientation;
-      final lensDirection = _cameraController!.description.lensDirection;
+      final int sensorOrientation = controller.description.sensorOrientation;
+      final lensDirection = controller.description.lensDirection;
       final features = await _visionExtractor.processImage(
         image, 
         sensorOrientation,
         isMovement: _isMovement,
         lensDirection: lensDirection,
       );
+      if (!mounted) return;
 
       // Noise gate: se as features estão zeradas, nenhuma mão foi detectada
       if (features.every((v) => v == 0.0)) {
@@ -368,6 +405,7 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
             features,
             targetSign: _targetGesture,
           );
+          if (!mounted) return;
           debugPrint("📝 Challenge Alfabeto: $result");
           
           final String gesture = (result['prediction'] as String?) ?? "Nenhum";
@@ -381,6 +419,7 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
               _frameBuffer,
               targetSign: _targetGesture,
             );
+            if (!mounted) return;
             debugPrint("🏃‍♂️ Challenge Movimento: $result");
             
             final String gesture = (result['prediction'] as String?) ?? "Nenhum";
@@ -402,10 +441,10 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
   String _normalizeGesture(String gesture) {
     String g = gesture.toLowerCase().trim();
     // Normalização específica para Ç / C_CEDILHA
-    g = g.replaceAll('c_cedilha', 'c_cedilha')
-         .replaceAll('c-cedilha', 'c_cedilha')
-         .replaceAll('c cedilha', 'c_cedilha')
-         .replaceAll('ç', 'c_cedilha');
+    g = g
+        .replaceAll('c-cedilha', 'c_cedilha')
+        .replaceAll('c cedilha', 'c_cedilha')
+        .replaceAll('ç', 'c_cedilha');
 
     // Remove pontuações (ex: "Tudo bem?" -> "tudo bem")
     g = g.replaceAll(RegExp(r'[?!.,;:()\[\]{}]'), '');
@@ -422,6 +461,7 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
 
   // --- LÓGICA DE VALIDAÇÃO ISOLADA ---
   void _handleDetectionResult(String gesture, double confidence) async {
+    if (!mounted) return;
     if (_isTransitioning || _isChallengeFinished) return;
     final String normalizedDetected = _normalizeGesture(gesture);
     final String normalizedTarget = _normalizeGesture(_targetGesture);
@@ -464,6 +504,7 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
     }
 
     // Atualiza a tela com o que a IA está enxergando agora
+    if (!mounted) return;
     setState(() {
       _detectedConfidence = confidence;
       if (confidence >= (_isMovement ? 0.35 : 0.40)) {
@@ -475,6 +516,7 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
   }
 
   void _onSuccess() async {
+    if (!mounted) return;
     setState(() {
       _isCorrect = true;
       _isTransitioning = true;
@@ -484,6 +526,7 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
     _confettiController.play();
 
     if (await Vibration.hasVibrator()) {
+      if (!mounted) return;
       if (_isMovement) {
         Vibration.vibrate(pattern: [0, 150, 100, 150]);
       } else {
@@ -491,12 +534,14 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
       }
     }
     try {
+      if (!mounted) return;
       await _audioPlayer.play(AssetSource('sounds/success.mp3'));
     } catch (e) {
       debugPrint("Erro ao tocar som: $e");
     }
 
     await Future<void>.delayed(const Duration(seconds: 2));
+    if (!mounted) return;
     _nextChallenge();
   }
 
@@ -639,12 +684,14 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
                                   size: 28,
                                 ),
                                 const SizedBox(width: 8),
-                                Text(
-                                  '+$totalXp XP',
-                                  style: const TextStyle(
-                                    color: AppColors.neonOrange,
-                                    fontSize: 24,
-                                    fontWeight: FontWeight.bold,
+                                Flexible(
+                                  child: Text(
+                                    '+$totalXp XP',
+                                    style: const TextStyle(
+                                      color: AppColors.neonOrange,
+                                      fontSize: 24,
+                                      fontWeight: FontWeight.bold,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -878,14 +925,16 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
                                   size: 24,
                                 ),
                                 const SizedBox(width: 8),
-                                Text(
-                                  "00:${_challengeTimeLeft.toString().padLeft(2, '0')}",
-                                  style: TextStyle(
-                                    color: _challengeTimeLeft <= 3
-                                        ? AppColors.neonRed
-                                        : AppColors.neonOrange,
-                                    fontSize: 28,
-                                    fontWeight: FontWeight.w900,
+                                Flexible(
+                                  child: Text(
+                                    "00:${_challengeTimeLeft.toString().padLeft(2, '0')}",
+                                    style: TextStyle(
+                                      color: _challengeTimeLeft <= 3
+                                          ? AppColors.neonRed
+                                          : AppColors.neonOrange,
+                                      fontSize: 28,
+                                      fontWeight: FontWeight.w900,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -902,20 +951,23 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
                             fontSize: 14,
                           ),
                         ),
-                        Text(
-                          _targetGesture,
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 42,
-                            fontWeight: FontWeight.w900,
-                            shadows: [
-                              Shadow(
-                                color: AppColors.neonOrange.withValues(
-                                  alpha: 0.6,
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            LibrasInferenceService.formatSignDisplayLabel(_targetGesture),
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 42,
+                              fontWeight: FontWeight.w900,
+                              shadows: [
+                                Shadow(
+                                  color: AppColors.neonOrange.withValues(
+                                    alpha: 0.6,
+                                  ),
+                                  blurRadius: 15,
                                 ),
-                                blurRadius: 15,
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ],
@@ -984,30 +1036,35 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
                                 Container(
                                   color: Colors.black.withValues(alpha: 0.75),
                                   child: const Center(
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        CircularProgressIndicator(
-                                          color: AppColors.neonGreen,
-                                        ),
-                                        SizedBox(height: 16),
-                                        Text(
-                                          "Carregando Inteligência Artificial...",
-                                          style: TextStyle(
-                                            color: Colors.white,
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 14,
+                                    child: SingleChildScrollView(
+                                      padding: EdgeInsets.all(12),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          CircularProgressIndicator(
+                                            color: AppColors.neonGreen,
                                           ),
-                                        ),
-                                        SizedBox(height: 4),
-                                        Text(
-                                          "Preparando modelos neurais offline",
-                                          style: TextStyle(
-                                            color: Colors.white54,
-                                            fontSize: 12,
+                                          SizedBox(height: 16),
+                                          Text(
+                                            "Carregando Inteligência Artificial...",
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 14,
+                                            ),
                                           ),
-                                        ),
-                                      ],
+                                          SizedBox(height: 4),
+                                          Text(
+                                            "Preparando modelos neurais offline",
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: Colors.white54,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -1078,15 +1135,17 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
                                     ),
                                   ),
                                   const SizedBox(width: 4),
-                                  Text(
-                                    "/ $_secondsToHold s",
-                                    style: TextStyle(
-                                      color: AppColors.neonOrange.withValues(
-                                        alpha: 0.8,
+                                  Flexible(
+                                    child: Text(
+                                      "/ $_secondsToHold s",
+                                      style: TextStyle(
+                                        color: AppColors.neonOrange.withValues(
+                                          alpha: 0.8,
+                                        ),
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.bold,
+                                        height: 1.5,
                                       ),
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.bold,
-                                      height: 1.5,
                                     ),
                                   ),
                                 ],
@@ -1116,7 +1175,7 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
                             if (!_isMovement) ...[
                               Text(
                                 _detectedGesture != "Nenhum"
-                                    ? "Detectado: $_detectedGesture"
+                                    ? "Detectado: ${LibrasInferenceService.formatSignDisplayLabel(_detectedGesture)}"
                                     : "Posicione sua mão na câmera...",
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
@@ -1301,7 +1360,9 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
                           _ruleRow(
                             Icons.check_circle_outline_rounded,
                             AppColors.neonGreen,
-                            'Sustente o sinal por $_secondsToHold segundos',
+                            _secondsToHold == 0
+                                ? 'Execute o movimento do sinal na câmera'
+                                : 'Sustente o sinal por $_secondsToHold ${_secondsToHold == 1 ? 'segundo' : 'segundos'}',
                           ),
                           const SizedBox(height: 16),
                           _ruleRow(
@@ -1315,9 +1376,11 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
                     const SizedBox(height: 36),
 
                     // Botão Começar Desafio
-                    SizedBox(
-                      width: double.infinity,
-                      height: 54,
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minWidth: double.infinity,
+                        minHeight: 54,
+                      ),
                       child: ElevatedButton(
                         onPressed: _startChallenge,
                         style: ElevatedButton.styleFrom(
@@ -1334,12 +1397,15 @@ class _ChallengeSequenceScreenState extends State<ChallengeSequenceScreen> {
                           children: [
                             Icon(Icons.play_arrow_rounded, size: 28),
                             SizedBox(width: 8),
-                            Text(
-                              'Começar Desafio',
-                              style: TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 0.5,
+                            Flexible(
+                              child: Text(
+                                'Começar Desafio',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.5,
+                                ),
                               ),
                             ),
                           ],

@@ -81,10 +81,10 @@ class LibrasInferenceService {
 
   static String normalizeSymbol(String text) {
     String s = text.toLowerCase().trim();
-    s = s.replaceAll('c_cedilha', 'c_cedilha')
-         .replaceAll('c-cedilha', 'c_cedilha')
-         .replaceAll('c cedilha', 'c_cedilha')
-         .replaceAll('ç', 'c_cedilha');
+    s = s
+        .replaceAll('c-cedilha', 'c_cedilha')
+        .replaceAll('c cedilha', 'c_cedilha')
+        .replaceAll('ç', 'c_cedilha');
     s = s.replaceAll(RegExp(r'[?!.,;:()\[\]{}]'), '');
     return s
         .replaceAll(RegExp(r'[áàâãä]'), 'a')
@@ -96,12 +96,131 @@ class LibrasInferenceService {
         .trim();
   }
 
+  static String formatSignDisplayLabel(String raw) {
+    final String trimmed = raw.trim();
+    if (trimmed.isEmpty ||
+        trimmed == 'Nenhum' ||
+        trimmed == 'Aguardando...') {
+      return trimmed;
+    }
+    final String lower = trimmed.toLowerCase();
+    if (lower == 'c_cedilha' ||
+        lower == 'c-cedilha' ||
+        lower == 'c cedilha') {
+      return 'Ç';
+    }
+    if (trimmed.length == 1) {
+      return trimmed.toUpperCase();
+    }
+    const Map<String, String> specialLabels = {
+      'bem_vindo': 'Bem-vindo',
+      'boa_noite': 'Boa noite',
+      'boa_tarde': 'Boa tarde',
+      'bom_dia': 'Bom dia',
+      'brincar_jogar': 'Brincar / Jogar',
+      'pedir_ajuda': 'Pedir ajuda',
+      'tudo_bem': 'Tudo bem',
+    };
+    if (specialLabels.containsKey(lower)) {
+      return specialLabels[lower]!;
+    }
+    final String spaced = trimmed.replaceAll('_', ' ').trim();
+    if (spaced.isEmpty) return trimmed;
+    return spaced[0].toUpperCase() + spaced.substring(1);
+  }
+
+  static const List<List<int>> _poseSymmetricPairs = [
+    [1, 4],
+    [2, 5],
+    [3, 6],
+    [7, 8],
+    [9, 10],
+    [11, 12],
+    [13, 14],
+    [15, 16],
+    [17, 18],
+    [19, 20],
+    [21, 22],
+    [23, 24],
+    [25, 26],
+    [27, 28],
+    [29, 30],
+    [31, 32],
+  ];
+
+  bool _areAllHandsZero(List<List<double>> sequence) {
+    for (final frame in sequence) {
+      if (frame.length < 258) continue;
+      for (int i = 132; i < 258; i++) {
+        if (frame[i] != 0.0) return false;
+      }
+    }
+    return true;
+  }
+
+  List<double> _mirrorFrameX(
+    List<double> frame, {
+    required bool swapHands,
+    bool mirrorPose = false,
+  }) {
+    final List<double> out = List<double>.from(frame);
+
+    if (mirrorPose && out.length >= 132) {
+      for (int i = 0; i < 33; i++) {
+        final int xIdx = i * 4;
+        if (out[xIdx] != 0.0) {
+          out[xIdx] = -out[xIdx];
+        }
+      }
+      for (final List<int> pair in _poseSymmetricPairs) {
+        final int lBase = pair[0] * 4;
+        final int rBase = pair[1] * 4;
+        for (int k = 0; k < 4; k++) {
+          final double tmp = out[lBase + k];
+          out[lBase + k] = out[rBase + k];
+          out[rBase + k] = tmp;
+        }
+      }
+    }
+
+    if (out.length >= 258) {
+      for (int i = 0; i < 21; i++) {
+        final int leftX = 132 + i * 3;
+        final int rightX = 195 + i * 3;
+        if (out[leftX] != 0.0) out[leftX] = -out[leftX];
+        if (out[rightX] != 0.0) out[rightX] = -out[rightX];
+      }
+
+      if (swapHands) {
+        for (int i = 0; i < 63; i++) {
+          final double tmp = out[132 + i];
+          out[132 + i] = out[195 + i];
+          out[195 + i] = tmp;
+        }
+      }
+    }
+
+    return out;
+  }
+
+  List<List<double>> _mirrorSequenceX(
+    List<List<double>> sequence, {
+    required bool swapHands,
+  }) {
+    return sequence
+        .map((frame) => _mirrorFrameX(frame, swapHands: swapHands, mirrorPose: true))
+        .toList();
+  }
+
   /// Inferência para Palavras (Modelo LSTM)
   Future<Map<String, dynamic>> predict(
     List<List<double>> sequence30x258, {
     String? targetSign,
   }) async {
     if (_sessionLstm == null || sequence30x258.length != 30) {
+      return {'prediction': 'Nenhum', 'confidence': 0.0};
+    }
+    if (_areAllHandsZero(sequence30x258)) {
       return {'prediction': 'Nenhum', 'confidence': 0.0};
     }
     
@@ -130,15 +249,39 @@ class LibrasInferenceService {
       // Se há um alvo esperado (da lição atual), prioriza o candidato que valida o alvo
       if (targetSign != null && targetSign.isNotEmpty) {
         final normTarget = normalizeSymbol(targetSign);
-        final match1 = normalizeSymbol(pred1) == normTarget;
-        final match2 = normalizeSymbol(pred2) == normTarget;
+        final match1 = normalizeSymbol(pred1) == normTarget && conf1 >= 0.25;
+        final match2 = normalizeSymbol(pred2) == normTarget && conf2 >= 0.25;
 
         if (match1 && match2) {
           return conf1 >= conf2 ? res1 : res2;
-        } else if (match1 && conf1 >= 0.25) {
+        } else if (match1) {
           return res1;
-        } else if (match2 && conf2 >= 0.25) {
+        } else if (match2) {
           return res2;
+        }
+
+        // Fallback espelhado em X (-x) apenas quando há targetSign e res1/res2 não validaram o alvo
+        final res3 = await _runLstmInternal(
+          _mirrorSequenceX(sequence30x258, swapHands: false),
+        );
+        final res4 = await _runLstmInternal(
+          _mirrorSequenceX(sequence30x258, swapHands: true),
+        );
+
+        final String pred3 = (res3['prediction'] as String?) ?? '';
+        final double conf3 = (res3['confidence'] as num?)?.toDouble() ?? 0.0;
+        final String pred4 = (res4['prediction'] as String?) ?? '';
+        final double conf4 = (res4['confidence'] as num?)?.toDouble() ?? 0.0;
+
+        final bool match3 = normalizeSymbol(pred3) == normTarget && conf3 >= 0.25;
+        final bool match4 = normalizeSymbol(pred4) == normTarget && conf4 >= 0.25;
+
+        if (match3 && match4) {
+          return conf3 >= conf4 ? res3 : res4;
+        } else if (match3) {
+          return res3;
+        } else if (match4) {
+          return res4;
         }
       }
 
@@ -187,8 +330,9 @@ class LibrasInferenceService {
   }) async {
     if (_sessionMlp == null) return {'prediction': 'Nenhum', 'confidence': 0.0};
     
-    final bool isEmpty = features258.every((e) => e == 0.0);
-    if (isEmpty) return {'prediction': 'Nenhum', 'confidence': 0.0};
+    if (features258.length < 258 || _areAllHandsZero([features258])) {
+      return {'prediction': 'Nenhum', 'confidence': 0.0};
+    }
     
     try {
       final res1 = await _runMlpInternal(features258);
@@ -210,15 +354,39 @@ class LibrasInferenceService {
       // Se há um alvo esperado (da lição atual), prioriza o candidato que valida o alvo
       if (targetSign != null && targetSign.isNotEmpty) {
         final normTarget = normalizeSymbol(targetSign);
-        final match1 = normalizeSymbol(pred1) == normTarget;
-        final match2 = normalizeSymbol(pred2) == normTarget;
+        final match1 = normalizeSymbol(pred1) == normTarget && conf1 >= 0.25;
+        final match2 = normalizeSymbol(pred2) == normTarget && conf2 >= 0.25;
 
         if (match1 && match2) {
           return conf1 >= conf2 ? res1 : res2;
-        } else if (match1 && conf1 >= 0.25) {
+        } else if (match1) {
           return res1;
-        } else if (match2 && conf2 >= 0.25) {
+        } else if (match2) {
           return res2;
+        }
+
+        // Fallback espelhado em X (-x) apenas quando há targetSign e res1/res2 não validaram o alvo
+        final res3 = await _runMlpInternal(
+          _mirrorFrameX(features258, swapHands: false),
+        );
+        final res4 = await _runMlpInternal(
+          _mirrorFrameX(features258, swapHands: true),
+        );
+
+        final String pred3 = (res3['prediction'] as String?) ?? '';
+        final double conf3 = (res3['confidence'] as num?)?.toDouble() ?? 0.0;
+        final String pred4 = (res4['prediction'] as String?) ?? '';
+        final double conf4 = (res4['confidence'] as num?)?.toDouble() ?? 0.0;
+
+        final bool match3 = normalizeSymbol(pred3) == normTarget && conf3 >= 0.25;
+        final bool match4 = normalizeSymbol(pred4) == normTarget && conf4 >= 0.25;
+
+        if (match3 && match4) {
+          return conf3 >= conf4 ? res3 : res4;
+        } else if (match3) {
+          return res3;
+        } else if (match4) {
+          return res4;
         }
       }
 

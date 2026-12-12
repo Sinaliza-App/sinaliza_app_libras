@@ -7,6 +7,7 @@ import 'package:sinaliza_app_libras/services/api_service.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sinaliza_app_libras/theme/app_colors.dart';
 import 'package:sinaliza_app_libras/constants.dart';
+import 'package:sinaliza_app_libras/helpers/media_url_helper.dart';
 import 'package:confetti/confetti.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:vibration/vibration.dart';
@@ -62,6 +63,7 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
   @override
   void initState() {
     super.initState();
+    _visionExtractor.resetPoseCache();
     _extractTargetGesture();
     _initializeCamera();
     _initializeLocalAI();
@@ -112,33 +114,57 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
 
   @override
   void dispose() {
-    _cameraController?.stopImageStream();
-    _cameraController?.dispose();
+    final CameraController? controller = _cameraController;
+    _cameraController = null;
+    if (controller != null) {
+      if (controller.value.isInitialized && controller.value.isStreamingImages) {
+        controller
+            .stopImageStream()
+            .catchError((Object e) {
+              debugPrint('Aviso ao parar stream da câmera: $e');
+            })
+            .whenComplete(() => controller.dispose());
+      } else {
+        controller.dispose();
+      }
+    }
+    _visionExtractor.resetPoseCache();
+    _audioPlayer.dispose();
     _confettiController.dispose();
     super.dispose();
   }
 
   Future<void> _initializeCamera() async {
+    CameraController? controller;
     try {
       final cameras = await availableCameras();
+      if (!mounted) return;
       final selectedCamera = cameras.firstWhere(
         (camera) => camera.lensDirection == CameraLensDirection.front,
         orElse: () => cameras.first,
       );
 
-      _cameraController = CameraController(
+      controller = CameraController(
         selectedCamera,
         ResolutionPreset.low,
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.yuv420,
       );
 
-      await _cameraController!.initialize();
+      await controller.initialize();
 
-      if (!mounted) return;
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+
+      _cameraController = controller;
       setState(() => _isCameraReady = true);
       _startVisionStream(); // Inicia o envio via WebSocket
     } catch (e) {
+      if (controller != null && _cameraController != controller) {
+        await controller.dispose().catchError((Object _) {});
+      }
       debugPrint("Erro ao iniciar câmera: $e");
     }
   }
@@ -198,9 +224,12 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
 
   // --- INFERÊNCIA OFFLINE OTIMIZADA (SEM TRAVAMENTO DE PREVIEW) ---
   void _startVisionStream() {
-    _cameraController!.startImageStream((CameraImage image) {
+    if (!mounted) return;
+    final CameraController? controller = _cameraController;
+    if (controller == null || !controller.value.isInitialized) return;
+    controller.startImageStream((CameraImage image) {
       // Retorna em 0.001ms para nunca prender a thread de preview da câmera nativa
-      if (!_isConnected || _isProcessingFrame || _isCorrect) return;
+      if (!mounted || !_isConnected || _isProcessingFrame || _isCorrect) return;
 
       final now = DateTime.now();
       // Throttle: 35ms para dinâmico (~28 FPS para 30 frames em ~1s) e 70ms para estático (~14 FPS)
@@ -219,15 +248,18 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
 
   Future<void> _processFrameAsync(CameraImage image) async {
     try {
+      final CameraController? controller = _cameraController;
+      if (controller == null || !controller.value.isInitialized) return;
       // 1. Extrai o frame (Usa a normalização e espelhamento já criados)
-      final int sensorOrientation = _cameraController!.description.sensorOrientation;
-      final lensDirection = _cameraController!.description.lensDirection;
+      final int sensorOrientation = controller.description.sensorOrientation;
+      final lensDirection = controller.description.lensDirection;
       final features = await _visionExtractor.processImage(
         image, 
         sensorOrientation,
         isMovement: _isMovement,
         lensDirection: lensDirection,
       );
+      if (!mounted) return;
 
       // Se o array voltar vazio/zerado (mão não detectada)
       if (features.every((element) => element == 0.0)) {
@@ -256,6 +288,7 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
             features,
             targetSign: _targetGesture,
           );
+          if (!mounted) return;
           debugPrint("📝 Resultado Alfabeto: $result");
           
           final String gesture = (result['prediction'] as String?) ?? "Nenhum";
@@ -269,6 +302,7 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
               _frameBuffer,
               targetSign: _targetGesture,
             );
+            if (!mounted) return;
             debugPrint("🏃‍♂️ Resultado Movimento: $result");
             
             final String gesture = (result['prediction'] as String?) ?? "Nenhum";
@@ -290,10 +324,10 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
   String _normalizeGesture(String gesture) {
     String g = gesture.toLowerCase().trim();
     // Normalização específica para Ç / C_CEDILHA
-    g = g.replaceAll('c_cedilha', 'c_cedilha')
-         .replaceAll('c-cedilha', 'c_cedilha')
-         .replaceAll('c cedilha', 'c_cedilha')
-         .replaceAll('ç', 'c_cedilha');
+    g = g
+        .replaceAll('c-cedilha', 'c_cedilha')
+        .replaceAll('c cedilha', 'c_cedilha')
+        .replaceAll('ç', 'c_cedilha');
 
     // Remove pontuações (ex: "Tudo bem?" -> "tudo bem")
     g = g.replaceAll(RegExp(r'[?!.,;:()\[\]{}]'), '');
@@ -310,6 +344,7 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
 
   // --- LÓGICA DE VALIDAÇÃO ISOLADA ---
   void _handleDetectionResult(String gesture, double confidence) async {
+    if (!mounted) return;
     final String normalizedDetected = _normalizeGesture(gesture);
     final String normalizedTarget = _normalizeGesture(_targetGesture);
 
@@ -349,6 +384,7 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
     }
 
     // Atualiza a tela com o que a IA está enxergando agora
+    if (!mounted) return;
     setState(() {
       _detectedConfidence = confidence;
       if (confidence >= (_isMovement ? 0.35 : 0.40)) {
@@ -360,6 +396,7 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
   }
 
   void _onSuccess() async {
+    if (!mounted) return;
     setState(() {
       _isCorrect = true;
     });
@@ -367,6 +404,7 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
     _confettiController.play();
 
     if (await Vibration.hasVibrator()) {
+      if (!mounted) return;
       if (_isMovement) {
         // Vibração dupla para movimento (impacto imediato)
         Vibration.vibrate(pattern: [0, 150, 100, 150]);
@@ -376,6 +414,7 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
       }
     }
     try {
+      if (!mounted) return;
       await _audioPlayer.play(AssetSource('sounds/success.mp3'));
     } catch (e) {
       debugPrint("Erro ao tocar som: $e");
@@ -489,7 +528,12 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
   Widget build(BuildContext context) {
     final String lessonTitle = (widget.lesson['title'] as String?) ?? 'Lição';
     // Prioriza os campos onde o GIF ou animação podem estar armazenados antes de pegar a foto estática
-    final String? helpImageUrl = (widget.lesson['gif_url'] as String?) ?? (widget.lesson['example_image_url'] as String?) ?? (widget.lesson['video_url'] as String?) ?? (widget.lesson['thumbnail_url'] as String?);
+    final String? helpImageUrl = firstNonEmptyMediaUrl([
+      widget.lesson['gif_url'],
+      widget.lesson['example_image_url'],
+      widget.lesson['video_url'],
+      widget.lesson['thumbnail_url'],
+    ]);
     final Color statusColor = _getStatusColor();
 
     return Scaffold(
@@ -525,6 +569,8 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
                             child: Text(
                               lessonTitle,
                               textAlign: TextAlign.center,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 color: AppColors.neonGreen,
                                 fontWeight: FontWeight.bold,
@@ -575,15 +621,18 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
                             fontSize: 14,
                           ),
                         ),
-                        Text(
-                          _targetGesture,
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 42,
-                            fontWeight: FontWeight.w900,
-                            shadows: [
-                              Shadow(color: AppColors.neonGreen.withValues(alpha: 0.6), blurRadius: 15),
-                            ],
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            LibrasInferenceService.formatSignDisplayLabel(_targetGesture),
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 42,
+                              fontWeight: FontWeight.w900,
+                              shadows: [
+                                Shadow(color: AppColors.neonGreen.withValues(alpha: 0.6), blurRadius: 15),
+                              ],
+                            ),
                           ),
                         ),
                       ],
@@ -638,28 +687,33 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
                                 Container(
                                   color: Colors.black.withValues(alpha: 0.75),
                                   child: const Center(
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        CircularProgressIndicator(color: AppColors.neonGreen),
-                                        SizedBox(height: 16),
-                                        Text(
-                                          "Carregando Inteligência Artificial...",
-                                          style: TextStyle(
-                                            color: Colors.white,
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 14,
+                                    child: SingleChildScrollView(
+                                      padding: EdgeInsets.all(12),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          CircularProgressIndicator(color: AppColors.neonGreen),
+                                          SizedBox(height: 16),
+                                          Text(
+                                            "Carregando Inteligência Artificial...",
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 14,
+                                            ),
                                           ),
-                                        ),
-                                        SizedBox(height: 4),
-                                        Text(
-                                          "Preparando modelos neurais offline",
-                                          style: TextStyle(
-                                            color: Colors.white54,
-                                            fontSize: 12,
+                                          SizedBox(height: 4),
+                                          Text(
+                                            "Preparando modelos neurais offline",
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: Colors.white54,
+                                              fontSize: 12,
+                                            ),
                                           ),
-                                        ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -717,13 +771,15 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
                                     ),
                                   ),
                                   const SizedBox(width: 4),
-                                  Text(
-                                    "/ $_secondsToHold s",
-                                    style: TextStyle(
-                                      color: AppColors.neonOrange.withValues(alpha: 0.8),
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.bold,
-                                      height: 1.5,
+                                  Flexible(
+                                    child: Text(
+                                      "/ $_secondsToHold s",
+                                      style: TextStyle(
+                                        color: AppColors.neonOrange.withValues(alpha: 0.8),
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.bold,
+                                        height: 1.5,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -748,7 +804,7 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
                             if (!_isMovement) ...[
                               Text(
                                 _detectedGesture != "Nenhum"
-                                    ? "Detectado: $_detectedGesture"
+                                    ? "Detectado: ${LibrasInferenceService.formatSignDisplayLabel(_detectedGesture)}"
                                     : "Posicione sua mão na câmera...",
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
@@ -790,9 +846,11 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
                     // Botão Principal
                     _isSavingProgress
                         ? const Center(child: CircularProgressIndicator(color: AppColors.neonGreen))
-                        : SizedBox(
-                            width: double.infinity,
-                            height: 54,
+                        : ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              minWidth: double.infinity,
+                              minHeight: 54,
+                            ),
                             child: ElevatedButton.icon(
                               icon: Icon(
                                 _isCorrect ? Icons.check_circle : Icons.lock,
@@ -822,8 +880,8 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
                     const SizedBox(height: 8),
                     
                     // Botão Enviar para Revisão (Compacto)
-                    SizedBox(
-                      height: 40,
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 40),
                       child: TextButton.icon(
                         icon: const Icon(Icons.help_outline, color: AppColors.neonOrange, size: 20),
                         label: const Text(
@@ -875,33 +933,44 @@ class _LessonDetailScreenState extends State<LessonDetailScreen> {
           backgroundColor: AppColors.darkBG2,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text('Como fazer o sinal', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: isNetwork 
-                  ? Image.network(
-                      imageUrl,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) {
-                        return const Icon(Icons.image_not_supported, color: Colors.grey, size: 100);
-                      },
-                    )
-                  : Image.asset(
-                      imageUrl,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) {
-                        return const Icon(Icons.image_not_supported, color: Colors.grey, size: 100);
-                      },
-                    ),
-              ),
-              const SizedBox(height: 16),
-              const Text('Assista ao movimento e tente repeti-lo para a câmera.', 
-                style: TextStyle(color: Colors.white70),
-                textAlign: TextAlign.center,
-              ),
-            ],
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: isNetwork
+                      ? Image.network(
+                          imageUrl,
+                          fit: BoxFit.contain,
+                          errorBuilder: (context, error, stackTrace) {
+                            return const Icon(Icons.image_not_supported, color: Colors.grey, size: 100);
+                          },
+                        )
+                      : Image.asset(
+                          imageUrl,
+                          fit: BoxFit.contain,
+                          errorBuilder: (context, error, stackTrace) {
+                            return const Icon(Icons.image_not_supported, color: Colors.grey, size: 100);
+                          },
+                        ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Text('Assista ao movimento e tente repeti-lo para a câmera.',
+                  style: TextStyle(color: Colors.white70),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'Nota: Sinais em Libras podem apresentar variações regionais.',
+                  style: TextStyle(color: Colors.white54, fontSize: 12),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(

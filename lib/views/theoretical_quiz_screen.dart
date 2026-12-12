@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sinaliza_app_libras/constants.dart';
+import 'package:sinaliza_app_libras/helpers/media_url_helper.dart';
 import 'package:sinaliza_app_libras/services/api_service.dart';
 import 'package:sinaliza_app_libras/theme/app_colors.dart';
 import 'package:sinaliza_app_libras/widgets/animations/fade_in_slide.dart';
@@ -106,8 +107,12 @@ class _TheoreticalQuizScreenState extends State<TheoreticalQuizScreen> with Tick
 
         // Filtra sinais com imagem (gif, example_image ou thumbnail)
         final signsWithImage = signs.where((s) {
-          final url = s['gif_url'] ?? s['example_image_url'] ?? s['thumbnail_url'];
-          return url != null && url.toString().isNotEmpty;
+          final url = firstNonEmptyMediaUrl([
+            s['gif_url'],
+            s['example_image_url'],
+            s['thumbnail_url'],
+          ]);
+          return url != null;
         }).toList();
 
         if (signsWithImage.length < 4) {
@@ -290,7 +295,12 @@ class _TheoreticalQuizScreenState extends State<TheoreticalQuizScreen> with Tick
 
   // --- Resolve a URL da imagem ---
   String _getImageUrl(Map<String, dynamic> sign) {
-    return (sign['gif_url'] ?? sign['example_image_url'] ?? sign['thumbnail_url'] ?? '').toString();
+    return firstNonEmptyMediaUrl([
+          sign['gif_url'],
+          sign['example_image_url'],
+          sign['thumbnail_url'],
+        ]) ??
+        '';
   }
 
   // --- UI ---
